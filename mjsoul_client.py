@@ -14,10 +14,13 @@ API 基础地址: https://contest-gate-202411.maj-soul.com
 import hashlib
 import hmac
 import json
+import logging
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+
+_log = logging.getLogger(__name__)
 
 API_BASE = "https://contest-gate-202411.maj-soul.com"
 # 对局实时进度（公开接口，无需赛事后台 token）
@@ -59,7 +62,12 @@ class MjsoulClient:
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                    data = json.loads(resp.read().decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ApiError(f"响应格式异常: {type(data).__name__}", 0)
+                return data
+            except ValueError as e:
+                raise ApiError(f"响应不是合法 JSON: {e}", 0)
             except urllib.error.HTTPError as e:
                 body_text = e.read().decode("utf-8", errors="ignore")
                 if e.code == 401 and _allow_relogin and path != "/api/login":
@@ -195,7 +203,8 @@ class MjsoulClient:
         try:
             with urllib.request.urlopen(req, timeout=6) as resp:
                 return json.loads(resp.read().decode("utf-8")) or {}
-        except Exception:
+        except Exception as e:
+            _log.debug("实时进度接口不可用 %s: %s", game_uuid, e)
             return {}
 
     def search_accounts(self, account_ids: list) -> list:
@@ -224,23 +233,22 @@ class MjsoulClient:
         })
         return resp.get("data", {})
 
-    def pause_contest_running_game(self, unique_id, game_uuid) -> dict:
-        """暂停进行中的对局"""
+    def _set_game_pause(self, unique_id, game_uuid, resume: int) -> dict:
+        """暂停/恢复共用的对局控制端点（resume: 1=暂停, 2=恢复）。"""
         resp = self._request("POST", "/api/contest/pause_contest_running_game", {
             "unique_id": unique_id,
             "game_uuid": game_uuid,
-            "resume": 1,
+            "resume": resume,
         })
-        return resp.get("data", {})
+        return resp.get("data", {}) or {}
+
+    def pause_contest_running_game(self, unique_id, game_uuid) -> dict:
+        """暂停进行中的对局"""
+        return self._set_game_pause(unique_id, game_uuid, 1)
 
     def resume_contest_running_game(self, unique_id, game_uuid) -> dict:
         """恢复已暂停的对局"""
-        resp = self._request("POST", "/api/contest/pause_contest_running_game", {
-            "unique_id": unique_id,
-            "game_uuid": game_uuid,
-            "resume": 2,
-        })
-        return resp.get("data", {})
+        return self._set_game_pause(unique_id, game_uuid, 2)
 
     def terminate_contest_running_game(self, unique_id, game_uuid) -> dict:
         """终止进行中的对局（注意: 参数用 uuid 而非 game_uuid）"""

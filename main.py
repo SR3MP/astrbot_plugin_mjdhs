@@ -95,9 +95,18 @@ LEGACY_FILES = (
 
 
 def _write_json(path: Path, data) -> None:
-    """写入持久化 JSON（自动确保数据目录存在）。"""
+    """写入持久化 JSON（临时文件 + 原子替换，避免中断写坏文件）。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def _migrate_legacy_files() -> None:
@@ -139,6 +148,15 @@ ALL_CMDS = {"帮助", "绑定", "解绑", "规则", "名单", "公告", "大厅"
             "添加", "删除", "开赛", "暂停", "恢复", "终止", "播报"}
 
 
+def _log_send_failure(fut, session: str) -> None:
+    """消费跨线程播报 future 的异常，避免日志里出现未取回的 Future exception。"""
+    if fut.cancelled():
+        return
+    exc = fut.exception()
+    if exc is not None:
+        logger.warning(f"[mjdhs] 播报发送异常 {session}: {type(exc).__name__}: {exc}")
+
+
 def _pick_text(v, lang="zh"):
     """从雀魂接口的多语言字段中提取指定语言文本。
     兼容: str / {"content":...} / [{"lang":"zh","content":...}] / {"zh":...} / None"""
@@ -168,7 +186,7 @@ def _pick_text(v, lang="zh"):
     return ""
 
 
-@register(PLUGIN_NAME, "SR3MP", "雀魂大会室管理", "1.5.6")
+@register(PLUGIN_NAME, "SR3MP", "雀魂大会室管理", "1.5.8")
 class MjdhsPlugin(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -203,7 +221,9 @@ class MjdhsPlugin(Star):
             cfg = dict(DEFAULT_CONFIG)
             if CONFIG_FILE.exists():
                 try:
-                    cfg.update(json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
+                    legacy = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+                    if isinstance(legacy, dict):
+                        cfg.update(legacy)
                 except Exception:
                     pass
             self.account_cfg = cfg
@@ -226,6 +246,8 @@ class MjdhsPlugin(Star):
 
         # 归一化（兼容旧配置文件中缺字段/类型不对的情况）
         ids = self.account_cfg.get("admin_ids") or []
+        if not isinstance(ids, (list, tuple, set)):
+            ids = [ids]
         self.account_cfg["admin_ids"] = [str(x).strip() for x in ids if str(x).strip()]
         if self.account_cfg.get("admin_mode") not in ("any", "strict"):
             self.account_cfg["admin_mode"] = "any"
@@ -256,14 +278,22 @@ class MjdhsPlugin(Star):
         self.db = {}
         if DB_FILE.exists():
             try:
-                self.db = json.loads(DB_FILE.read_text(encoding="utf-8"))
+                data = json.loads(DB_FILE.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    self.db = data
             except Exception:
                 self.db = {}
         # 迁移旧格式: db[gid] = cid(int) -> {"cid": cid, "session": ""}
+        migrated = False
         for gid, v in list(self.db.items()):
             if isinstance(v, int) or isinstance(v, str):
-                self.db[gid] = {"cid": int(v), "session": ""}
-                self._save_db()
+                try:
+                    self.db[gid] = {"cid": int(v), "session": ""}
+                    migrated = True
+                except (TypeError, ValueError):
+                    self.db.pop(gid, None)
+        if migrated:
+            self._save_db()
 
     def _save_db(self):
         _write_json(DB_FILE, self.db)
@@ -497,7 +527,7 @@ class MjdhsPlugin(Star):
             uid = self._resolve_unique_id(cid)
             if not uid:
                 return f"无法解析赛事 {cid} 的 unique_id"
-            season = self._get_active_season(uid)
+            season = self._get_active_season(client, uid)
 
             if cmd == "名单":
                 players = client.fetch_season_player_list(uid, season)
@@ -886,16 +916,17 @@ class MjdhsPlugin(Star):
             res += f"\n(还有更多记录，可用 %对局记录 {min(len(records), 20)} 查看)"
         return res
 
-    def _get_active_season(self, uid) -> int:
+    def _get_active_season(self, client, uid) -> int:
+        """从显式传入的客户端查询当前赛季，避免隐式依赖 self._client 的初始化时序。"""
         try:
-            seasons = self._client.fetch_contest_season_list(uid)
+            seasons = client.fetch_contest_season_list(uid)
             if not seasons:
                 return 0
             # 优先返回当前进行中的赛季(state==2)，否则取最新创建的赛季
             for s in seasons:
-                if s.get("state") == 2:
+                if isinstance(s, dict) and s.get("state") == 2:
                     return s.get("season_id", 0)
-            return seasons[-1].get("season_id", 0)
+            return seasons[-1].get("season_id", 0) if isinstance(seasons[-1], dict) else 0
         except Exception:
             pass
         return 0
@@ -1262,7 +1293,7 @@ class MjdhsPlugin(Star):
             game_uuid = param.strip()
             if not game_uuid:
                 # 自动取当前进行中的对局
-                running = client.fetch_running_game_list(uid, self._get_active_season(uid))
+                running = client.fetch_running_game_list(uid, self._get_active_season(client, uid))
                 if not running:
                     return "当前没有进行中的对局"
                 game_uuid = running[0].get("game_uuid") or ""
@@ -1343,11 +1374,17 @@ class MjdhsPlugin(Star):
         except Exception:
             return ""
 
+    def _poll_interval(self) -> int:
+        try:
+            return max(int(self.account_cfg.get("poll_interval", 10) or 10), 3)
+        except (TypeError, ValueError):
+            return 10
+
     def _bcast_loop(self):
-        interval = max(int(self.account_cfg.get("poll_interval", 10) or 10), 3)
+        interval = self._poll_interval()
         logger.info(f"[mjdhs] 播报轮询已启动（每{interval}秒检查进行中对局与已完赛牌谱）")
         while not self._bcast_stop.wait(interval):
-            interval = max(int(self.account_cfg.get("poll_interval", 10) or 10), 3)
+            interval = self._poll_interval()
             try:
                 self._bcast_tick()
             except Exception as e:
@@ -1380,7 +1417,7 @@ class MjdhsPlugin(Star):
                     continue
                 if client is None:
                     client = self._get_client()
-                season = self._get_active_season(uid)
+                season = self._get_active_season(client, uid)
                 running = client.fetch_running_game_list(uid, season) or []
                 records = client.fetch_game_records(uid, season, limit=20) or []
             except Exception as e:
@@ -1535,8 +1572,10 @@ class MjdhsPlugin(Star):
             chain = MessageChain([Plain(text)])
             loop = self._main_loop
             if loop and loop.is_running():
-                asyncio.run_coroutine_threadsafe(
+                fut = asyncio.run_coroutine_threadsafe(
                     self.context.send_message(session_str, chain), loop)
+                fut.add_done_callback(
+                    lambda f, s=session_str: _log_send_failure(f, s))
             else:
                 asyncio.run(self.context.send_message(session_str, chain))
             logger.info(f"[mjdhs] 已播报到 {session_str}: {text.splitlines()[0]}")
