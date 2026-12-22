@@ -4,7 +4,7 @@
 
 ## 鸣谢
 
-本项目基于 [senjugakuen/mjdhs](https://github.com/senjugakuen/mjdhs)（MIT 许可证）构建。
+本项目的功能设计与指令约定参考并兼容 [senjugakuen/mjdhs](https://github.com/senjugakuen/mjdhs)（MIT 许可证，上游为 [takayama-lily/dhs](https://github.com/takayama-lily/dhs)），代码为 Python / AstrBot 下的独立实现。
 
 ## 指令一览
 
@@ -148,3 +148,9 @@ yutsiu,加滑艾拉陈
 - 兼容全角 `％`（U+FF05）输入，手机输入法下 `%` 前缀指令也能正确识别。
 - `create_game_plan` 显式检查接口返回体中的业务错误（HTTP 200 也可能携带 `error` / `success=false`），有错误时按开赛失败处理。
 - 修复排名未按比赛场规则算点、对局数缺失与显示范围的问题。
+
+## 许可证
+
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（SPDX：`LicenseRef-MITNC-1.0`），详见 [`LICENSE`](LICENSE)。
