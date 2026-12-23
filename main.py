@@ -186,7 +186,7 @@ def _pick_text(v, lang="zh"):
     return ""
 
 
-@register(PLUGIN_NAME, "SR3MP", "雀魂大会室管理", "1.5.8")
+@register(PLUGIN_NAME, "SR3MP", "雀魂大会室管理", "1.5.9")
 class MjdhsPlugin(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)

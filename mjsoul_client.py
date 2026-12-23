@@ -14,13 +14,12 @@ API 基础地址: https://contest-gate-202411.maj-soul.com
 import hashlib
 import hmac
 import json
-import logging
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 
-_log = logging.getLogger(__name__)
+from astrbot.api import logger
 
 API_BASE = "https://contest-gate-202411.maj-soul.com"
 # 对局实时进度（公开接口，无需赛事后台 token）
@@ -204,7 +203,7 @@ class MjsoulClient:
             with urllib.request.urlopen(req, timeout=6) as resp:
                 return json.loads(resp.read().decode("utf-8")) or {}
         except Exception as e:
-            _log.debug("实时进度接口不可用 %s: %s", game_uuid, e)
+            logger.debug(f"实时进度接口不可用 {game_uuid}: {e}")
             return {}
 
     def search_accounts(self, account_ids: list) -> list:

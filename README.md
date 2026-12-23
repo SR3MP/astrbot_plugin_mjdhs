@@ -142,6 +142,10 @@ yutsiu,加滑艾拉陈
 
 ## 更新日志
 
+### 1.5.9
+
+- 合规修复：`mjsoul_client.py` 改用 `from astrbot.api import logger`，移除 Python 内置 `logging` 导入，符合 AstrBot 日志规范。
+
 ### 1.5.8
 
 - **持久化加固**：配置与数据库写入改为「临时文件 + 原子替换」，读取损坏 JSON 时回退空值而非崩溃，旧格式迁移逐条容错。
